@@ -1,0 +1,395 @@
+
+# ============================================================
+# RANDOMIZACAO RESTRITA E ESTRATIFICADA EM BLOCOS
+# Transferencia de zebrafish entre aquarios
+# ============================================================
+
+
+# 1. PARAMETROS GERAIS ---------------------------------------
+
+seed <- 26112026
+set.seed(seed)
+
+origens <- c(1, 2, 9, 10)
+destinos <- c("A", "B")
+
+n_por_origem <- 14
+n_por_destino <- 28
+n_por_sexo_destino <- 14
+n_total <- 56
+
+blocos_permitidos <- c(2, 4)
+
+
+# 2. RANDOMIZACAO DA PROPORCAO SEXUAL POR ORIGEM --------------
+
+# Sorteia dois aquarios para fornecer 6 machos e 8 femeas.
+# Os outros dois fornecerao 8 machos e 6 femeas.
+
+origens_6M <- sample(origens, size = 2)
+origens_8M <- setdiff(origens, origens_6M)
+
+composicao <- data.frame(
+  Origem = origens,
+  Machos = ifelse(origens %in% origens_6M, 6, 8),
+  Femeas = ifelse(origens %in% origens_6M, 8, 6)
+)
+
+composicao$Total <- composicao$Machos + composicao$Femeas
+
+cat("\nCOMPOSICAO DOS AQUARIOS DE ORIGEM\n")
+print(composicao, row.names = FALSE)
+
+
+# 3. GERACAO DAS DISTRIBUICOES POSSIVEIS ----------------------
+
+# Cada combinacao de origem e sexo constitui um estrato.
+
+estratos <- data.frame(
+  Origem = rep(origens, each = 2),
+  Sexo = rep(c("Macho", "Femea"), times = length(origens)),
+  N = as.vector(t(as.matrix(
+    composicao[, c("Machos", "Femeas")]
+  )))
+)
+
+# Distribuicoes permitidas para o destino A:
+# 6 animais: 2 ou 4 para A, e o restante para B.
+# 8 animais: 4 para A e 4 para B.
+
+opcoes <- lapply(estratos$N, function(n) {
+  if (n == 6) {
+    return(c(2, 4))
+  } else if (n == 8) {
+    return(4)
+  } else {
+    stop("Quantidade inesperada de animais no estrato.")
+  }
+})
+
+combinacoes <- expand.grid(opcoes)
+
+
+# 4. FILTRAGEM DAS DISTRIBUICOES VALIDAS ----------------------
+
+validar_distribuicao <- function(x) {
+  
+  A <- as.numeric(x)
+  B <- estratos$N - A
+  
+  # Total por destino
+  total_ok <- sum(A) == n_por_destino &&
+    sum(B) == n_por_destino
+  
+  # Proporcao sexual 1:1 por destino
+  sexo_ok <- all(
+    tapply(A, estratos$Sexo, sum) == n_por_sexo_destino
+  ) && all(
+    tapply(B, estratos$Sexo, sum) == n_por_sexo_destino
+  )
+  
+  # Contrabalanceamento dos aquarios de origem
+  origem_A <- tapply(A, estratos$Origem, sum)
+  origem_B <- tapply(B, estratos$Origem, sum)
+  
+  origem_ok <- all(origem_A %in% c(6, 8)) &&
+    all(origem_B %in% c(6, 8)) &&
+    all(abs(origem_A - origem_B) == 2)
+  
+  # Quantidades pares em cada estrato
+  par_ok <- all(A %% 2 == 0) &&
+    all(B %% 2 == 0)
+  
+  return(total_ok && sexo_ok && origem_ok && par_ok)
+}
+
+validas <- combinacoes[
+  apply(combinacoes, 1, validar_distribuicao),
+  ,
+  drop = FALSE
+]
+
+if (nrow(validas) == 0) {
+  stop("Nenhuma distribuicao valida encontrada.")
+}
+
+cat("\nNumero de distribuicoes validas:",
+    nrow(validas), "\n")
+
+
+# 5. SORTEIO DA DISTRIBUICAO FINAL ----------------------------
+
+indice <- sample.int(nrow(validas), size = 1)
+
+alocacao <- estratos
+
+alocacao$A <- as.numeric(validas[indice, ])
+alocacao$B <- alocacao$N - alocacao$A
+
+cat("\nALOCACAO RANDOMIZADA POR ORIGEM E SEXO\n")
+print(alocacao, row.names = FALSE)
+
+
+# 6. FORMACAO RANDOMIZADA DOS BLOCOS --------------------------
+
+# Uma quantidade de 2 animais forma um bloco de 2.
+# Uma quantidade de 4 animais pode formar:
+# - um bloco de 4; ou
+# - dois blocos de 2.
+#
+# As duas possibilidades para 4 animais possuem
+# a mesma probabilidade de serem selecionadas.
+
+gerar_blocos <- function(n) {
+  
+  if (n == 0) {
+    return(integer(0))
+  }
+  
+  if (n == 2) {
+    return(2L)
+  }
+  
+  if (n == 4) {
+    return(
+      list(c(4L), c(2L, 2L))[[sample.int(2, 1)]]
+    )
+  }
+  
+  stop("Quantidade nao contemplada na formacao dos blocos.")
+}
+
+lista_blocos <- list()
+
+for (i in seq_len(nrow(alocacao))) {
+  
+  for (destino in destinos) {
+    
+    n <- alocacao[[destino]][i]
+    tamanhos <- gerar_blocos(n)
+    
+    if (length(tamanhos) > 0) {
+      
+      lista_blocos[[length(lista_blocos) + 1]] <-
+        data.frame(
+          Origem = alocacao$Origem[i],
+          Destino = destino,
+          Sexo = alocacao$Sexo[i],
+          N = tamanhos
+        )
+    }
+  }
+}
+
+transferencias <- do.call(rbind, lista_blocos)
+
+
+# 7. RANDOMIZACAO DA ORDEM DE TRANSFERENCIA -------------------
+
+transferencias <- transferencias[
+  sample.int(nrow(transferencias)),
+  ,
+  drop = FALSE
+]
+
+rownames(transferencias) <- NULL
+
+transferencias$Ordem <- seq_len(nrow(transferencias))
+
+transferencias <- transferencias[
+  , c("Ordem", "Origem", "Destino", "Sexo", "N")
+]
+
+cat("\nSEQUENCIA RANDOMIZADA DE TRANSFERENCIAS\n")
+print(transferencias, row.names = FALSE)
+
+
+# 8. TABELAS DE CONFERENCIA ----------------------------------
+
+# Distribuicao dos animais por sexo e destino
+
+resumo_sexo <- xtabs(
+  N ~ Sexo + Destino,
+  data = transferencias
+)
+
+# Distribuicao dos animais por origem e destino
+
+resumo_origem <- xtabs(
+  N ~ Origem + Destino,
+  data = transferencias
+)
+
+# Distribuicao detalhada por origem, sexo e destino
+
+resumo_completo <- xtabs(
+  N ~ Origem + Sexo + Destino,
+  data = transferencias
+)
+
+# Composicao sexual dos animais por origem
+
+resumo_sexo_origem <- xtabs(
+  N ~ Origem + Sexo,
+  data = transferencias
+)
+
+# Frequencia dos tamanhos dos blocos
+
+resumo_blocos <- table(transferencias$N)
+
+cat("\nDISTRIBUICAO POR SEXO E DESTINO\n")
+print(addmargins(resumo_sexo))
+
+cat("\nDISTRIBUICAO POR ORIGEM E DESTINO\n")
+print(addmargins(resumo_origem))
+
+cat("\nDISTRIBUICAO DETALHADA\n")
+print(resumo_completo)
+
+cat("\nCOMPOSICAO SEXUAL POR ORIGEM\n")
+print(addmargins(resumo_sexo_origem))
+
+cat("\nFREQUENCIA DOS TAMANHOS DOS BLOCOS\n")
+print(resumo_blocos)
+
+
+# 9. VALIDACAO AUTOMATICA ------------------------------------
+
+validacao <- c(
+  
+  Total_56_animais =
+    sum(transferencias$N) == n_total,
+  
+  Total_14_por_origem =
+    all(rowSums(resumo_origem) == n_por_origem),
+  
+  Total_28_por_destino =
+    all(colSums(resumo_origem) == n_por_destino),
+  
+  Proporcao_sexual_1_1 =
+    all(resumo_sexo == n_por_sexo_destino),
+  
+  Contrabalanceamento_origem =
+    all(resumo_origem %in% c(6, 8)),
+  
+  Diferenca_maxima_2_por_origem =
+    all(abs(resumo_origem[, "A"] -
+              resumo_origem[, "B"]) == 2),
+  
+  Composicao_sexual_por_origem =
+    all(resumo_sexo_origem %in% c(6, 8)) &&
+    all(colSums(resumo_sexo_origem == 6) == 2),
+  
+  Contrabalanceamento_por_estrato =
+    all(abs(resumo_completo[, , "A"] -
+              resumo_completo[, , "B"]) <= 2),
+  
+  Tamanho_dos_blocos =
+    all(transferencias$N %in% blocos_permitidos)
+)
+
+cat("\nVALIDACAO DOS CRITERIOS\n")
+print(validacao)
+
+if (!all(validacao)) {
+  stop("ERRO: um ou mais criterios nao foram atendidos.")
+}
+
+cat("\nTodos os criterios foram atendidos.\n")
+cat("Randomizacao concluida com sucesso.\n")
+cat("Seed:", seed, "\n")
+cat("Numero de transferencias:", nrow(transferencias), "\n")
+
+
+# 10. EXPORTACAO DOS RESULTADOS ------------------------------
+
+pasta <- paste0("Randomizacao_", seed)
+
+dir.create(pasta, showWarnings = FALSE)
+
+# Sequencia operacional das transferencias
+
+write.csv2(
+  transferencias,
+  file.path(pasta, "01_Sequencia_transferencias.csv"),
+  row.names = FALSE
+)
+
+# Composicao dos aquarios de origem
+
+write.csv2(
+  composicao,
+  file.path(pasta, "02_Composicao_origem.csv"),
+  row.names = FALSE
+)
+
+# Alocacao detalhada
+
+write.csv2(
+  alocacao,
+  file.path(pasta, "03_Alocacao_randomizada.csv"),
+  row.names = FALSE
+)
+
+# Tabelas de conferencia
+
+write.csv2(
+  as.data.frame.matrix(addmargins(resumo_sexo)),
+  file.path(pasta, "04_Resumo_sexo_destino.csv")
+)
+
+write.csv2(
+  as.data.frame.matrix(addmargins(resumo_origem)),
+  file.path(pasta, "05_Resumo_origem_destino.csv")
+)
+
+# Validacao dos criterios
+
+write.csv2(
+  data.frame(
+    Criterio = names(validacao),
+    Atendido = as.logical(validacao)
+  ),
+  file.path(pasta, "06_Validacao.csv"),
+  row.names = FALSE
+)
+
+# Registro para reprodutibilidade
+
+capture.output(
+  {
+    cat("Seed:", seed, "\n")
+    cat("Data:", as.character(Sys.time()), "\n")
+    cat("Distribuicoes validas:", nrow(validas), "\n")
+    cat("Distribuicao sorteada:", indice, "\n")
+    cat("Numero de transferencias:",
+        nrow(transferencias), "\n\n")
+    print(RNGkind())
+    print(sessionInfo())
+  },
+  file = file.path(pasta, "07_Registro_randomizacao.txt")
+)
+
+# Arquivo R contendo os resultados completos
+
+saveRDS(
+  list(
+    seed = seed,
+    composicao = composicao,
+    alocacao = alocacao,
+    transferencias = transferencias,
+    resumo_sexo = resumo_sexo,
+    resumo_origem = resumo_origem,
+    resumo_completo = resumo_completo,
+    validacao = validacao
+  ),
+  file.path(pasta, "08_Randomizacao_completa.rds")
+)
+
+cat("\nArquivos exportados para:\n")
+cat(normalizePath(pasta), "\n")
+
+# Visualizacao da tabela operacional no RStudio
+
+View(transferencias)
